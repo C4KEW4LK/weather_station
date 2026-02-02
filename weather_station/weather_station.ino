@@ -207,6 +207,16 @@ static uint32_t gFilesCacheDataMs = 0;
 // Web
 static WebServer server(80);
 
+// ------------------- REQUEST LOG -------------------
+struct RequestLogEntry {
+  time_t timestamp;
+  String uri;
+  String clientIP;
+  uint16_t requestedPort;
+};
+static const int REQUEST_LOG_MAX = 500;
+static std::vector<RequestLogEntry> gRequestLog;
+
 // ------------------- ISR -------------------
 void IRAM_ATTR onPulse() {
   uint32_t now = micros();
@@ -292,6 +302,62 @@ time_t subtractDaysLocalMidnight(time_t tMidnightLocal, int days) {
   tmLocal.tm_mday -= days;
   tmLocal.tm_hour = 0; tmLocal.tm_min = 0; tmLocal.tm_sec = 0; tmLocal.tm_isdst = -1;
   return mktime(&tmLocal);
+}
+
+// ------------------- REQUEST LOGGING -------------------
+
+void logRequest() {
+  String uri = server.uri();
+  // Skip /api/now requests
+  if (uri == "/api/now") return;
+  // Skip the request log endpoint itself
+  if (uri == "/api/request_log") return;
+
+  RequestLogEntry entry;
+  entry.timestamp = epochNow();
+  entry.uri = uri;
+  entry.requestedPort = server.client().localPort();
+
+  // Check for proxy headers, fall back to direct IP
+  String xff = server.header("X-Forwarded-For");
+  if (xff.length() > 0) {
+    // X-Forwarded-For may contain multiple IPs, first is the original client
+    int comma = xff.indexOf(',');
+    entry.clientIP = (comma > 0) ? xff.substring(0, comma) : xff;
+  } else {
+    String xri = server.header("X-Real-IP");
+    entry.clientIP = (xri.length() > 0) ? xri : server.client().remoteIP().toString();
+  }
+
+  // Circular buffer: remove oldest if at max
+  if (gRequestLog.size() >= REQUEST_LOG_MAX) {
+    gRequestLog.erase(gRequestLog.begin());
+  }
+  gRequestLog.push_back(entry);
+}
+
+void handleApiRequestLog() {
+  int limit = server.arg("lines").toInt();
+  size_t total = gRequestLog.size();
+
+  // If no limit specified or invalid, return all
+  if (limit <= 0) limit = total;
+
+  // Start index to return the most recent entries
+  size_t start = (total > (size_t)limit) ? (total - limit) : 0;
+
+  String csv = "datetime,url,ip,port\n";
+  for (size_t i = start; i < total; i++) {
+    csv += fmtLocal(gRequestLog[i].timestamp);
+    csv += ",";
+    csv += gRequestLog[i].uri;
+    csv += ",";
+    csv += gRequestLog[i].clientIP;
+    csv += ",";
+    csv += String(gRequestLog[i].requestedPort);
+    csv += "\n";
+  }
+  server.send(200, "text/csv", csv);
 }
 
 // ------------------- SD HELPERS -------------------
@@ -1008,6 +1074,7 @@ static bool parseYmdFromPath(const String& path, time_t& outMidnightLocal) {
 }
 
 void handleDownload() {
+  logRequest();
   if (!gSdOk) {
     server.send(503, "text/plain", "SD not available");
     return;
@@ -1039,6 +1106,7 @@ void handleDownload() {
 }
 
 void handleApiFiles() {
+  logRequest();
   if (!gSdOk) {
     server.send(503, "application/json", "{\"ok\":false,\"error\":\"sd_not_available\"}");
     return;
@@ -1173,6 +1241,7 @@ static std::vector<ZipEntryInfo> buildLastNDaysList(int days) {
 }
 
 void handleDownloadZip() {
+  logRequest();
   if (!gSdOk) {
     server.send(503, "text/plain", "SD not available");
     return;
@@ -1313,6 +1382,7 @@ void handleDownloadZip() {
 // ------------------- WEB UI + API -------------------
 
 void handleRoot() {
+  logRequest();
   if (gSdOk && SD.exists("/web/index.html")) {
     File f = SD.open("/web/index.html", FILE_READ);
     if (f) {
@@ -1356,10 +1426,12 @@ void handleRoot() {
 }
 
 void handleApiHelp() {
+  logRequest();
   server.send_P(200, "text/html", API_HELP_HTML);
 }
 
 void handleRootJs() {
+  logRequest();
   if (gSdOk && SD.exists("/web/app.js")) {
     File f = SD.open("/web/app.js", FILE_READ);
     if (f) {
@@ -1373,6 +1445,7 @@ void handleRootJs() {
 }
 
 void handleApiClearData() {
+  logRequest();
   String pw = server.arg("pw");
   bool rateLimited = false;
   if (!verifyPassword(pw, rateLimited)) {
@@ -1392,6 +1465,7 @@ void handleApiClearData() {
 }
 
 void handleApiDelete() {
+  logRequest();
   String pw = server.arg("pw");
   bool rateLimited = false;
   if (!verifyPassword(pw, rateLimited)) {
@@ -1424,6 +1498,7 @@ void handleApiDelete() {
 }
 
 void handleApiReboot() {
+  logRequest();
   String pw = server.arg("pw");
   bool rateLimited = false;
   if (!verifyPassword(pw, rateLimited)) {
@@ -1649,6 +1724,7 @@ static String buildBucketJsonCompact(const BucketSample& b) {
 }
 
 void handleApiBuckets() {
+  logRequest();
   time_t nowE = epochNow();
   time_t todayMidnight = localMidnight(nowE);
 
@@ -1716,6 +1792,7 @@ void handleApiBuckets() {
 }
 
 void handleApiBucketsCompact() {
+  logRequest();
   // Compact format for internal UI use - saves bandwidth
   time_t nowE = epochNow();
   time_t todayMidnight = localMidnight(nowE);
@@ -1785,6 +1862,7 @@ void handleApiBucketsCompact() {
 }
 
 void handleApiDays() {
+  logRequest();
   String out;
   out.reserve(8 * 1024);
   out += "{";
@@ -1852,6 +1930,7 @@ void handleApiDays() {
 }
 
 void handleApiConfig() {
+  logRequest();
   String out;
   out.reserve(4096);
   out = "{";
@@ -1909,6 +1988,7 @@ void handleApiConfig() {
 }
 
 void handleApiUiFiles() {
+  logRequest();
   if (!gSdOk) {
     server.send(503, "application/json", "{\"ok\":false,\"error\":\"sd_not_available\"}");
     return;
@@ -1940,6 +2020,7 @@ void handleApiUiFiles() {
 }
 
 void handleUploadPage() {
+  logRequest();
   server.send_P(200, "text/html", UPLOAD_HTML);
 }
 
@@ -1990,6 +2071,7 @@ void handleUploadData() {
 }
 
 void handleUploadComplete() {
+  logRequest();
   // Check for upload errors first
   if (gUploadError) {
     // Delete temp file on error
@@ -2395,6 +2477,10 @@ void setup() {
   server.on("/download_zip", handleDownloadZip);
   server.on("/upload", HTTP_GET, handleUploadPage);
   server.on("/upload", HTTP_POST, handleUploadComplete, handleUploadData);
+  server.on("/api/request_log", handleApiRequestLog);
+
+  const char* headerKeys[] = {"X-Forwarded-For", "X-Real-IP"};
+  server.collectHeaders(headerKeys, 2);
 
   server.begin();
 

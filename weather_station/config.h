@@ -4,9 +4,9 @@
 
 // Security
 // UI and API password
-static const char* API_PASSWORD = "ChangeMe";
+static const char* API_PASSWORD = "superpass";
 //Over the air update password
-static const char* OTA_PASSWORD = "PleaseChangeMe";
+static const char* OTA_PASSWORD = "superpass";
 
 // Wind Sensor (Pulse-based Anemometer)
 namespace WindConfig {
